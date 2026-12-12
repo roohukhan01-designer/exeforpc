@@ -19,7 +19,7 @@ The current engine still requires external components:
 - Android-x86 or another compatible x86 Android ISO, selected by the user
 - Android Platform Tools (ADB)
 
-The application does not yet bundle a licensed Android system image or a complete QEMU distribution. Do not assume that installing LiteEmu alone installs Android.
+The application embeds the official ADB package in CI-built EXEs. It does not bundle a licensed Android system image or a complete QEMU distribution. Do not assume that installing LiteEmu alone installs Android.
 
 ## Current limitations
 
@@ -35,4 +35,4 @@ On first launch, LiteEmu opens a setup wizard to locate QEMU, qemu-img, ADB, and
 
 ## Automatic setup (new)
 
-The first-run wizard now has an **Install now** button. It downloads ADB (Google), the latest QEMU for Windows (qemu.weilnetz.de) and the Android-x86 9.0 ISO, creates a virtual disk, and shows progress for each step. Run it again any time from Settings → Run auto setup. Downloads resume if interrupted. These steps compile in CI but have not been tested on a real Windows PC yet; the download URLs in `Provisioner.cs` should be checked before release. Installing Android inside the VM is still a one-time guided step.
+The first-run wizard automatically prepares ADB (embedded from Google in CI builds), the latest QEMU for Windows (qemu.weilnetz.de) and the Android-x86 9.0 ISO, creates a virtual disk, and shows progress for each step. Run it again any time from Settings → Run auto setup. Downloads resume if interrupted. These steps compile in CI but have not been tested on a real Windows PC yet; the download URLs in `Provisioner.cs` should be checked before release. Installing Android inside the VM is still a one-time guided step.
