@@ -20,4 +20,9 @@
     <DebugType>none</DebugType>
   </PropertyGroup>
 
+  <!-- CI embeds Google's official ADB package inside LiteEmu.exe. Local builds still use download fallback. -->
+  <ItemGroup Condition="Exists('tools/platform-tools.zip')">
+    <EmbeddedResource Include="tools/platform-tools.zip" />
+  </ItemGroup>
+
 </Project>
