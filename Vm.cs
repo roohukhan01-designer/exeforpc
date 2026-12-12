@@ -131,33 +131,33 @@ public static class Vm
     static async Task WaitForAndroid(RunningVm rv)
     {
         var i = rv.Inst;
-        var serial = "127.0.0.1:" + i.AdbPort;
-        Log.Write("Waiting for Android to start...");
-        bool adbWarningShown = false;
-        for (int n = 0; n < 90; n++)
+        Log.Write("Waiting for Android ADB transport...");
+        if (!Adb.Ready)
         {
-            await Task.Delay(3000);
+            rv.BootStatus = "Android starting · ADB not installed";
+            Log.Write("ADB is not installed. Install it in Settings; then use Apps > Connect running.");
+            return;
+        }
+
+        var connection = await Adb.ConnectVm(i, 240000);
+        if (connection != "Online")
+        {
+            rv.BootStatus = "ADB offline · check Android boot";
+            Log.Write("ADB did not become online. The emulator may still boot, but APK installation and ADB controls will not work until the device reports [device].");
+            return;
+        }
+
+        var serial = "127.0.0.1:" + i.AdbPort;
+        // ADB can become online slightly before Android finishes booting.
+        for (int n = 0; n < 60; n++)
+        {
             try { if (rv.Proc.HasExited) return; } catch { return; }
-
-            if (!Adb.Ready)
-            {
-                rv.BootStatus = "Android starting · ADB not installed";
-                if (!adbWarningShown)
-                {
-                    Log.Write("ADB is not installed yet. Install it in Settings; boot monitoring will keep waiting.");
-                    adbWarningShown = true;
-                }
-                continue;
-            }
-
-            rv.BootStatus = "Android starting · waiting for ADB";
-            await Adb.Run("connect " + serial, 10000);
-            var b = await Adb.Run($"-s {serial} shell getprop sys.boot_completed", 10000);
-            if (b.Trim() == "1")
+            var boot = await Adb.Run($"-s {serial} shell getprop sys.boot_completed", 10000);
+            if (boot.Trim() == "1")
             {
                 rv.BootStatus = "Android ready";
                 Log.Write("Android is ready. (" + serial + ")");
-                if (string.IsNullOrEmpty(Adb.Serial)) Adb.Serial = serial;
+                Adb.Serial = serial;
                 if (i.ApplyRes)
                 {
                     await Adb.Run($"-s {serial} shell wm size {i.Width}x{i.Height}", 10000);
@@ -166,9 +166,11 @@ public static class Vm
                 }
                 return;
             }
+            rv.BootStatus = "ADB connected · Android finishing boot";
+            await Task.Delay(3000);
         }
-        rv.BootStatus = "Boot not confirmed · check Android/ADB logs";
-        Log.Write("Android did not report boot completion. Check the display and ADB connection.");
+        rv.BootStatus = "ADB connected · Android boot incomplete";
+        Log.Write("ADB is online, but Android did not report sys.boot_completed=1. Check Android startup on the display.");
     }
 
     public static async Task Stop(Instance i)
