@@ -29,6 +29,7 @@ public sealed class SetupWizard : Window
         Content = stage;
         ShowWelcome();
         Closing += (_, _) => cts?.Cancel();
+        Loaded += async (_, _) => await StartInstall();
     }
 
     static Border Hero(string title, string sub)
@@ -84,7 +85,7 @@ public sealed class SetupWizard : Window
 
         stage.Content = Frame(Hero("Welcome to LiteEmu", "Set up your Android gaming engine in one click."), body, out var footer);
         var adv = Btn("Choose files myself", false, (_, _) => { new ManualSetup { Owner = this }.ShowDialog(); });
-        var skip = Btn("Skip for now", false, (_, _) => { Config.Current.SetupCompleted = true; Config.Save(); DialogResult = false; Close(); });
+        var skip = Btn("Skip for now", false, (_, _) => { DialogResult = false; Close(); });
         primary = Btn("Install now", true, async (_, _) => await StartInstall());
         footer.Children.Add(adv); footer.Children.Add(skip); footer.Children.Add(primary);
     }
@@ -161,16 +162,18 @@ public sealed class SetupWizard : Window
         stage.Content = Frame(hero, body, out var footer);
         if (failed.Count > 0)
         {
-            footer.Children.Add(Btn("Continue anyway", false, (_, _) => Finish(true)));
+            footer.Children.Add(Btn("Continue anyway", false, (_, _) => Finish(false)));
             footer.Children.Add(Btn("Retry", true, async (_, _) => await StartInstall()));
         }
         else footer.Children.Add(Btn("Open LiteEmu", true, (_, _) => Finish(true)));
     }
 
-    void Finish(bool ok)
+    void Finish(bool markCompleted)
     {
         Tools.AutoDetect();
-        Config.Current.SetupCompleted = true; Config.Save();
-        DialogResult = ok; Close();
+        Config.Current.SetupCompleted = markCompleted && Provisioner.IsReady();
+        Config.Save();
+        DialogResult = true;
+        Close();
     }
 }
