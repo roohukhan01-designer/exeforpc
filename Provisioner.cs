@@ -45,13 +45,20 @@ public static class Provisioner
         {
             "adb" => !File.Exists(c.AdbPath),
             "qemu" => !File.Exists(c.QemuPath) || !File.Exists(c.QemuImgPath),
-            "iso" => !File.Exists(c.IsoPath) && !AnyInstanceHasDisk(),
+            "iso" => !File.Exists(c.IsoPath),
             "disk" => !AnyInstanceHasDisk(),
             _ => true
         };
     }
 
-    static bool AnyInstanceHasDisk() => Config.Current.Instances.Any(i => File.Exists(i.DiskPath));
+    static bool AnyInstanceHasDisk() => Config.Current.Instances.Any(i => !string.IsNullOrWhiteSpace(i.DiskPath) && File.Exists(i.DiskPath));
+
+    public static bool IsReady()
+    {
+        var c = Config.Current;
+        return File.Exists(c.AdbPath) && File.Exists(c.QemuPath) && File.Exists(c.QemuImgPath)
+            && File.Exists(c.IsoPath) && AnyInstanceHasDisk();
+    }
 
     /// <summary>Runs every missing step. progress reports (stepId, 0..1 or -1 for unknown, text).</summary>
     public static async Task RunAsync(List<ProvisionStep> steps, Action<ProvisionStep, double, string> progress, CancellationToken ct)
@@ -136,9 +143,25 @@ public static class Provisioner
 
     static async Task<bool> GetAdb(ProvisionStep s, Action<ProvisionStep, double, string> p, CancellationToken ct)
     {
+        Directory.CreateDirectory(Config.ToolsDir);
         var zip = Path.Combine(Config.ToolsDir, "platform-tools.zip");
-        await Download(AdbUrl, zip, s, p, ct);
-        p(s, -1, "Unpacking…");
+        var embedded = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceNames()
+            .FirstOrDefault(n => n.EndsWith("tools.platform-tools.zip", StringComparison.OrdinalIgnoreCase));
+
+        if (!string.IsNullOrWhiteSpace(embedded))
+        {
+            p(s, -1, "Preparing the ADB package included with LiteEmu…");
+            await using var source = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream(embedded)!;
+            await using var target = new FileStream(zip, FileMode.Create, FileAccess.Write, FileShare.None);
+            await source.CopyToAsync(target, ct);
+        }
+        else
+        {
+            p(s, -1, "Downloading ADB from Google…");
+            await Download(AdbUrl, zip, s, p, ct);
+        }
+
+        p(s, -1, "Unpacking ADB…");
         ZipFile.ExtractToDirectory(zip, Config.ToolsDir, true);
         File.Delete(zip);
         Config.Current.AdbPath = Path.Combine(Config.ToolsDir, "platform-tools", "adb.exe");
@@ -169,7 +192,9 @@ public static class Provisioner
             // NSIS installer: /S silent, /D must be last and unquoted.
             var psi = new ProcessStartInfo(setup, $"/S /D={QemuDir}") { UseShellExecute = true, Verb = "runas" };
             using var proc = Process.Start(psi);
-            if (proc != null) await proc.WaitForExitAsync(ct);
+            if (proc == null) throw new InvalidOperationException("Windows could not start the QEMU installer.");
+            await proc.WaitForExitAsync(ct);
+            if (proc.ExitCode != 0) throw new InvalidOperationException($"QEMU installer exited with code {proc.ExitCode}.");
             try { File.Delete(setup); } catch { }
         }
         else
