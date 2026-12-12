@@ -21,16 +21,30 @@ public partial class AppsPage : UserControl
     {
         devs = await Adb.Devices();
         DevList.ItemsSource = devs.Select(d => d.Serial + "    [" + d.State + "]").ToList();
-        var idx = devs.FindIndex(d => d.Serial == Adb.Serial);
-        if (idx < 0 && devs.Count > 0) idx = 0;
-        if (idx >= 0) DevList.SelectedIndex = idx;
-        else Adb.Serial = "";
+
+        // Never auto-select an offline transport: it cannot install APKs or run shell commands.
+        var idx = devs.FindIndex(d => d.Serial == Adb.Serial && d.State == "device");
+        if (idx < 0) idx = devs.FindIndex(d => d.State == "device");
+        if (idx >= 0)
+        {
+            DevList.SelectedIndex = idx;
+            Adb.Serial = devs[idx].Serial;
+        }
+        else
+        {
+            Adb.Serial = "";
+            allPkgs.Clear();
+            ApplyFilter();
+            if (devs.Any(d => d.State == "offline"))
+                Log.Write("ADB sees the emulator but it is OFFLINE. Android's adbd service is not ready; APK installation is unavailable until the device state becomes [device].");
+        }
     }
 
     void Dev_Changed(object sender, SelectionChangedEventArgs e)
     {
         var i = DevList.SelectedIndex;
-        if (i >= 0 && i < devs.Count) Adb.Serial = devs[i].Serial;
+        if (i >= 0 && i < devs.Count)
+            Adb.Serial = devs[i].State == "device" ? devs[i].Serial : "";
     }
 
     async void Refresh_Click(object sender, RoutedEventArgs e)
@@ -43,7 +57,7 @@ public partial class AppsPage : UserControl
     {
         if (Vm.Running.Count == 0) { Log.Write("No emulator is running."); return; }
         foreach (var rv in Vm.Running.Values.ToList())
-            Log.Write(await Adb.Run("connect 127.0.0.1:" + rv.Inst.AdbPort, 10000));
+            Log.Write("ADB " + rv.Inst.Name + ": " + await Adb.ConnectVm(rv.Inst, 30000));
         await RefreshDevices();
     }
 
@@ -56,19 +70,20 @@ public partial class AppsPage : UserControl
     async void Disc_Click(object sender, RoutedEventArgs e)
     {
         Log.Write(await Adb.Run("disconnect", 10000));
+        Adb.Serial = "";
         await RefreshDevices();
     }
 
     async void Key_Click(object sender, RoutedEventArgs e)
     {
-        var s = Adb.Need();
+        var s = await Adb.OnlineSerial();
         if (s == "" || sender is not Button b) return;
-        await Adb.Run($"-s {s} shell input keyevent {b.Tag}", 10000);
+        Log.Write(await Adb.Run($"-s {s} shell input keyevent {b.Tag}", 10000));
     }
 
     async void Shot_Click(object sender, RoutedEventArgs e)
     {
-        var s = Adb.Need();
+        var s = await Adb.OnlineSerial();
         if (s == "") return;
         var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "LiteEmu");
         Directory.CreateDirectory(dir);
@@ -85,7 +100,7 @@ public partial class AppsPage : UserControl
 
     async void Push_Click(object sender, RoutedEventArgs e)
     {
-        var s = Adb.Need();
+        var s = await Adb.OnlineSerial();
         if (s == "") return;
         var d = new OpenFileDialog { Multiselect = true };
         if (d.ShowDialog() != true) return;
@@ -98,10 +113,10 @@ public partial class AppsPage : UserControl
 
     async void Reboot_Click(object sender, RoutedEventArgs e)
     {
-        var s = Adb.Need();
+        var s = await Adb.OnlineSerial();
         if (s == "") return;
         Log.Write("Rebooting Android...");
-        await Adb.Run($"-s {s} reboot", 10000);
+        Log.Write(await Adb.Run($"-s {s} reboot", 10000));
     }
 
     async void Shell_Click(object sender, RoutedEventArgs e) => await RunShell();
@@ -113,7 +128,7 @@ public partial class AppsPage : UserControl
 
     async Task RunShell()
     {
-        var s = Adb.Need();
+        var s = await Adb.OnlineSerial();
         if (s == "" || string.IsNullOrWhiteSpace(ShellBox.Text)) return;
         Log.Write("$ " + ShellBox.Text);
         Log.Write(await Adb.Run($"-s {s} shell {ShellBox.Text}", 30000));
@@ -122,14 +137,25 @@ public partial class AppsPage : UserControl
     // ----- APK install -----
     async Task InstallFiles(IEnumerable<string> files)
     {
-        var s = Adb.Need();
-        if (s == "") return;
-        foreach (var f in files.Where(f => f.EndsWith(".apk", StringComparison.OrdinalIgnoreCase)))
+        var selectedFiles = files.Where(f => f.EndsWith(".apk", StringComparison.OrdinalIgnoreCase)).ToList();
+        if (selectedFiles.Count == 0) { Log.Write("Choose one or more .apk files."); return; }
+
+        var s = await Adb.OnlineSerial();
+        if (s == "")
+        {
+            Log.Write("APK NOT installed: the emulator is ADB [offline]. Wait until Apps > Devices shows 127.0.0.1:PORT [device], then retry. This is a connection problem, not an APK-file problem.");
+            return;
+        }
+
+        foreach (var f in selectedFiles)
         {
             var name = Path.GetFileName(f);
             Log.Write("Installing " + name + " ...");
             var o = await Adb.Run($"-s {s} install -r \"{f}\"", 300000);
-            Log.Write(o.Contains("Success") ? "✔ Installed " + name : "✖ " + o);
+            if (o.Contains("Success", StringComparison.OrdinalIgnoreCase))
+                Log.Write("✔ Installed " + name);
+            else
+                Log.Write("✖ APK install failed for " + name + ": " + o);
         }
         await LoadApps();
     }
@@ -148,9 +174,15 @@ public partial class AppsPage : UserControl
     // ----- installed apps -----
     async Task LoadApps()
     {
-        var s = Adb.CurrentSerial();
+        var s = await Adb.OnlineSerial();
         if (s == "") return;
         var o = await Adb.Run($"-s {s} shell pm list packages -3", 20000);
+        if (o.StartsWith("Error:", StringComparison.OrdinalIgnoreCase) ||
+            o.Contains("offline", StringComparison.OrdinalIgnoreCase))
+        {
+            Log.Write("Could not list installed apps: " + o);
+            return;
+        }
         allPkgs = o.Split('\n')
             .Select(l => l.Trim())
             .Where(l => l.StartsWith("package:"))
@@ -163,8 +195,8 @@ public partial class AppsPage : UserControl
     void ApplyFilter()
     {
         if (AppList == null || FilterBox == null) return;
-        var f = FilterBox.Text.Trim().ToLower();
-        AppList.ItemsSource = allPkgs.Where(p => f == "" || p.ToLower().Contains(f)).ToList();
+        var f = FilterBox.Text.Trim().ToLowerInvariant();
+        AppList.ItemsSource = allPkgs.Where(p => f == "" || p.ToLowerInvariant().Contains(f)).ToList();
     }
 
     void Filter_Changed(object sender, TextChangedEventArgs e) => ApplyFilter();
@@ -179,21 +211,21 @@ public partial class AppsPage : UserControl
 
     async void Launch_Click(object sender, RoutedEventArgs e)
     {
-        var s = Adb.Need(); var p = Pkg();
+        var s = await Adb.OnlineSerial(); var p = Pkg();
         if (s == "" || p == null) return;
-        await Adb.Run($"-s {s} shell monkey -p {p} -c android.intent.category.LAUNCHER 1", 15000);
+        Log.Write(await Adb.Run($"-s {s} shell monkey -p {p} -c android.intent.category.LAUNCHER 1", 15000));
     }
 
     async void Clear_Click(object sender, RoutedEventArgs e)
     {
-        var s = Adb.Need(); var p = Pkg();
+        var s = await Adb.OnlineSerial(); var p = Pkg();
         if (s == "" || p == null) return;
         Log.Write(await Adb.Run($"-s {s} shell pm clear {p}", 15000));
     }
 
     async void Uninstall_Click(object sender, RoutedEventArgs e)
     {
-        var s = Adb.Need(); var p = Pkg();
+        var s = await Adb.OnlineSerial(); var p = Pkg();
         if (s == "" || p == null) return;
         if (MessageBox.Show("Uninstall " + p + "?", "Uninstall", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
         Log.Write(await Adb.Run($"-s {s} uninstall {p}", 60000));
