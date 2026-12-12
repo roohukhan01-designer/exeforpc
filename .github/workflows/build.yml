@@ -23,6 +23,13 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
+      - name: Download official Android Platform Tools for embedding
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path tools | Out-Null
+          Invoke-WebRequest -Uri 'https://dl.google.com/android/repository/platform-tools-latest-windows.zip' -OutFile 'tools/platform-tools.zip'
+          if ((Get-Item 'tools/platform-tools.zip').Length -lt 1000000) { throw 'ADB package download is unexpectedly small.' }
+
       - name: Publish self-contained Windows app
         run: dotnet publish LiteEmu.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o out
 
